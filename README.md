@@ -164,7 +164,7 @@ The private admin panel helps operators manage the entire platform across worksp
 | Plan | Price in USD | What it covers |
 | --- | --- | --- |
 | Community | Free | Individuals and teams of up to five building their own apps, including apps they sell |
-| Agency | $99 per month | Up to 10 new projects per month, including client work |
+| Agency | $99 per month | Up to 20 new projects per month, including client work |
 | Business | Custom quote | A monthly project limit tailored to your team |
 | Enterprise | $999 per month | Unlimited projects for your organization and its clients |
 | White label | 5% of builder revenue | Offering the builder itself to customers under a separate agreement |
