@@ -1,0 +1,55 @@
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: bumpai-runner-services
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["serving.knative.dev"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["services"]
+  validations:
+    - expression: >-
+        has(object.metadata.labels) &&
+        object.metadata.labels['app.kubernetes.io/managed-by'] == 'bumpai-runner-controller' &&
+        object.metadata.labels['bumpai-runner'] == 'true'
+      message: Runner services must carry the controller ownership labels.
+    - expression: >-
+        object.spec.template.spec.runtimeClassName == 'gvisor' &&
+        object.spec.template.spec.serviceAccountName == 'bumpai-runner-untrusted' &&
+        object.spec.template.spec.automountServiceAccountToken == false &&
+        object.spec.template.metadata.annotations['autoscaling.knative.dev/max-scale'] == '1'
+      message: Runner services must use gVisor, the untrusted identity, no token, and max scale one.
+    - expression: >-
+        size(object.spec.template.spec.containers) == 2 &&
+        object.spec.template.spec.containers.exists(c, c.name == 'gateway') &&
+        object.spec.template.spec.containers.exists(c, c.name == 'runner') &&
+        object.spec.template.spec.containers.all(c,
+          c.image.contains('@sha256:') &&
+          c.securityContext.allowPrivilegeEscalation == false &&
+          c.securityContext.runAsNonRoot == true &&
+          !has(c.securityContext.privileged) &&
+          c.securityContext.capabilities.drop.exists(capability, capability == 'ALL'))
+      message: Runner containers must be the immutable, non-privileged gateway and runner pair.
+    - expression: >-
+        object.spec.template.spec.containers.filter(c, c.name == 'runner').all(c,
+          !has(c.volumeMounts) && c.securityContext.runAsUser == 2000) &&
+        object.spec.template.spec.containers.filter(c, c.name == 'gateway').all(c,
+          size(c.volumeMounts) == 1 &&
+          c.volumeMounts[0].name == 'runner-control-credential' &&
+          c.securityContext.runAsUser == 1000)
+      message: The control credential may be mounted only into the isolated gateway.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: bumpai-runner-services
+spec:
+  policyName: bumpai-runner-services
+  validationActions: [Deny, Audit]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: bumpai-runners

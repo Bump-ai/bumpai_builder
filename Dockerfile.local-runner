@@ -1,0 +1,40 @@
+# Developer image: build for the host architecture, including native Chromium.
+# Cloud releases continue to use the immutable production Dockerfile.vite.
+FROM docker.io/library/node:24.22.2-bookworm@sha256:994ed664b2644b1b186516daaa1fb7aa93a1e717da2a0ff17094c765d5dbfde1
+
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+WORKDIR /agent
+RUN apt-get update && apt-get install -y --no-install-recommends git curl procps \
+    && rm -rf /var/lib/apt/lists/* \
+    && npm install --global pnpm@12.16.1 \
+    && npm install --global bun@1.4.4
+COPY server/agent/package.json server/agent/pnpm-lock.yaml server/agent/pnpm-workspace.yaml ./
+RUN pnpm install --frozen-lockfile --ignore-scripts --prod \
+    && pnpm exec playwright install --with-deps chromium \
+    && rm -rf /var/lib/apt/lists/*
+COPY server/agent/*.js ./
+COPY public/preview-interactions.js ./preview-interactions.js
+COPY server/agent/runtime-images.test.cjs ./runtime-images.test.cjs
+COPY server/agent/runtime-favicon.test.cjs ./runtime-favicon.test.cjs
+COPY server/agent/compile-preflight.test.cjs ./compile-preflight.test.cjs
+COPY server/agent/vite-agent.js ./server.js
+COPY server/agent/start-vite.sh ./start-vite.sh
+RUN chmod +x /agent/start-vite.sh \
+    && node --test ./runtime-images.test.cjs ./runtime-favicon.test.cjs && rm ./runtime-images.test.cjs ./runtime-favicon.test.cjs
+
+WORKDIR /app
+COPY --from=runner_template runner-template.tar.gz /tmp/runner-template.tar.gz
+COPY --from=runner_template provenance.json /tmp/runner-template.provenance.json
+COPY scripts/local-template.mjs /tmp/verify-local-template.mjs
+RUN node /tmp/verify-local-template.mjs /tmp/runner-template.tar.gz /tmp/runner-template.provenance.json \
+    && tar -xzf /tmp/runner-template.tar.gz -C /app \
+    && rm /tmp/runner-template.tar.gz /tmp/runner-template.provenance.json /tmp/verify-local-template.mjs \
+    && node /agent/dependency-fingerprint.js \
+    && node --test /agent/compile-preflight.test.cjs && rm /agent/compile-preflight.test.cjs \
+    && chown -R 2000:2000 /app && chmod 0750 /app \
+    && git config --system user.name 'BumpAI Local Runner' \
+    && git config --system user.email 'runner@localhost'
+
+USER 2000:2000
+EXPOSE 3000
+CMD ["/agent/start-vite.sh"]

@@ -1,0 +1,101 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { JSDOM } from 'jsdom';
+
+test('code editing keeps drafts while busy, rejects stale saves, and saves an explicit repair', async () => {
+  const dom = new JSDOM('<div id="root"></div>', { url: 'https://builder.test/' });
+  const keys = ['window', 'document', 'navigator', 'fetch', 'IS_REACT_ACT_ENVIRONMENT'];
+  const previous = Object.fromEntries(keys.map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
+  for (const key of ['window', 'document', 'navigator']) Object.defineProperty(globalThis, key, { value: dom.window[key], configurable: true });
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  let content = 'export const title = "Original";';
+  const saves = [];
+  globalThis.fetch = async (url, options) => {
+    if (String(url).includes('/api/auth/token')) return Response.json({ token: 'test-token' });
+    if (String(url).endsWith('/files/read')) return Response.json({ content });
+    assert.ok(String(url).endsWith('/files/save'));
+    const body = JSON.parse(options.body);
+    saves.push(body);
+    if (body.expectedContent !== content) return Response.json({ error: 'This file changed. Reload it before saving your edits.' }, { status: 409 });
+    content = body.content;
+    return Response.json({ success: true, content, durable: true });
+  };
+  const React = await import('react');
+  const { act } = React;
+  const { createRoot } = await import('react-dom/client');
+  const { CodeView } = await import('../src/components/builder/code/code-view.tsx');
+  const { clearBuilderAccessToken } = await import('../src/lib/api/authenticated-fetch.ts');
+  clearBuilderAccessToken();
+  const root = createRoot(document.getElementById('root'));
+  let starts = 0;
+  const props = { projectId: 'code-edit-test', runtimeReady: false, canEdit: true, onEnsureRuntime: () => { starts++; return true; }, fileTree: [{ name: 'App.tsx', path: 'src/App.tsx', type: 'file' }] };
+  const render = extra => act(async () => { Object.assign(props, extra); root.render(React.createElement(CodeView, props)); });
+  const button = text => [...document.querySelectorAll('button')].find(el => el.textContent === text);
+  const click = text => act(async () => button(text).click());
+  const type = text => act(async () => {
+    const editor = document.querySelector('textarea');
+    Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set.call(editor, text);
+    editor.dispatchEvent(new window.Event('input', { bubbles: true }));
+  });
+  try {
+    await render({});
+    assert.equal(starts, 0, 'viewing source never starts a runner');
+    assert.doesNotMatch(document.body.textContent, /Start live preview/);
+    assert.equal(button('Edit file').disabled, false, 'a sleeping project can be edited');
+    await click('Edit file');
+    assert.equal(starts, 1, 'editing starts the workspace automatically');
+    await type('export const title = "Typed during startup";');
+    assert.equal(starts, 1, 'typing during startup never repeats allocation');
+    assert.equal(button('Save changes').disabled, true);
+    await click('Save changes');
+    await act(async () => document.querySelector('textarea').dispatchEvent(new window.KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true, cancelable: true })));
+    assert.equal(saves.length, 0, 'neither clicking Save nor Ctrl+S may write before assignment finishes');
+    assert.match(document.body.textContent, /Preparing your workspace/);
+    await render({ runtimeReady: true });
+    assert.match(document.querySelector('textarea').value, /Typed during startup/);
+    assert.equal(button('Save changes').disabled, false);
+    await click('Discard changes');
+    await click('Edit file');
+    await type('export const title = "My unsaved edit";');
+    const composingEditor = document.querySelector('textarea');
+    await render({ agentBusy: true, active: false });
+    assert.match(document.querySelector('textarea').value, /My unsaved edit/);
+    assert.equal(document.querySelector('textarea').disabled, false, 'typing remains available while the agent works');
+    assert.equal(button('Save changes').disabled, true);
+    content = 'export const title = "A newer agent edit";';
+    await render({ agentBusy: false, active: true, runtimeRevision: 'changed-outside-editor' });
+    assert.equal(document.querySelector('textarea'), composingEditor, 'background reads must preserve the focused editor element');
+    assert.match(document.body.textContent, /changed outside the editor/);
+    await click('Save changes');
+    assert.equal(saves[0].expectedContent, 'export const title = "Original";');
+    assert.match(content, /newer agent edit/);
+    assert.match(document.querySelector('textarea').value, /My unsaved edit/);
+    assert.match(document.body.textContent, /Reload it before saving/);
+    await click('Discard changes');
+    await click('Edit file');
+    await type('export const title = "Explicit repair";');
+    await click('Save changes');
+    assert.match(content, /Explicit repair/);
+    assert.match(document.body.textContent, /Saved to the live preview and checkpoint/);
+    assert.equal(document.querySelector('textarea'), null);
+    await click('Edit file');
+    await render({ runtimeReady: false });
+    await type('export const title = "Resume after idle";');
+    assert.equal(starts, 2, 'editing after runner retirement automatically wakes it again');
+    await render({ runtimeFailed: true });
+    assert.match(document.querySelector('textarea').value, /Resume after idle/);
+    await click('Retry connection');
+    assert.equal(starts, 3);
+    await render({ runtimeReady: true, runtimeFailed: false });
+    await click('Discard changes');
+    await render({ canEdit: false });
+    assert.equal(button('Edit file').disabled, true);
+  } finally {
+    await act(async () => root.unmount());
+    dom.window.close();
+    for (const [key, descriptor] of Object.entries(previous)) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  }
+});

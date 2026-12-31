@@ -1,0 +1,110 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: bumpai-platform
+  labels:
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: bumpai-runners
+  labels:
+    builder.example.org/knative-wildcard: "true"
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: bumpai-main
+  namespace: bumpai-platform
+  annotations:
+    iam.gke.io/gcp-service-account: "{{MAIN_GSA}}"
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: bumpai-credential-broker
+  namespace: bumpai-platform
+  annotations:
+    iam.gke.io/gcp-service-account: "{{CREDENTIAL_BROKER_GSA}}"
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: bumpai-runner-controller
+  namespace: bumpai-platform
+  annotations:
+    iam.gke.io/gcp-service-account: "{{CONTROLLER_GSA}}"
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: bumpai-runner-untrusted
+  namespace: bumpai-runners
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: runner-resource-controller
+  namespace: bumpai-runners
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["serving.knative.dev"]
+    resources: ["services", "services/status"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["serving.knative.dev"]
+    resources: ["revisions"]
+    verbs: ["get", "list", "watch", "delete"]
+  - apiGroups: ["serving.knative.dev"]
+    resources: ["configurations", "routes"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: runner-resource-controller
+  namespace: bumpai-runners
+subjects:
+  - kind: ServiceAccount
+    name: bumpai-runner-controller
+    namespace: bumpai-platform
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: runner-resource-controller
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: runner-controller-leader-election
+  namespace: bumpai-platform
+rules:
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["get", "list", "watch", "create", "update", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: runner-controller-leader-election
+  namespace: bumpai-platform
+subjects:
+  - kind: ServiceAccount
+    name: bumpai-runner-controller
+    namespace: bumpai-platform
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: runner-controller-leader-election

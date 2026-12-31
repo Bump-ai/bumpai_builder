@@ -1,0 +1,123 @@
+name: bumpai-supabase-local
+
+# Optional generated-app authentication and database. Bump's own databases/login are unchanged.
+services:
+  db:
+    image: postgres:17.11-alpine3.24@sha256:18cfe3ef5e6815560c98237d6216d1e5119702fb0f3894c8785dd58b8bbe5d73
+    environment:
+      POSTGRES_DB: postgres
+      POSTGRES_PASSWORD: ${BUMP_LOCAL_SUPABASE_DB_PASSWORD:?Start with scripts/local-supabase.mjs}
+      BUMP_LOCAL_SUPABASE_AUTH_DB_PASSWORD: ${BUMP_LOCAL_SUPABASE_AUTH_DB_PASSWORD:?Start with scripts/local-supabase.mjs}
+    volumes:
+      - auth-data:/var/lib/postgresql/data
+      - ./dev/supabase-local/init-auth.sh:/docker-entrypoint-initdb.d/01-auth.sh:ro
+    healthcheck:
+      test: [CMD-SHELL, "pg_isready -U postgres -d postgres"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  auth:
+    image: supabase/gotrue:v2.196.0@sha256:c0c25187a6b835e65a6f6e6c6b39d090e832d40e6de5186f2c038e0411944232
+    depends_on:
+      db: { condition: service_healthy }
+      mailpit: { condition: service_started }
+    environment:
+      GOTRUE_API_HOST: 0.0.0.0
+      GOTRUE_API_PORT: 9999
+      API_EXTERNAL_URL: http://127.0.0.1:54321
+      GOTRUE_DB_DRIVER: postgres
+      GOTRUE_DB_DATABASE_URL: postgres://supabase_auth_admin:${BUMP_LOCAL_SUPABASE_AUTH_DB_PASSWORD}@db:5432/postgres?sslmode=disable
+      GOTRUE_SITE_URL: ${BUMP_LOCAL_SUPABASE_APP_ORIGIN:?Start with scripts/local-supabase.mjs}
+      # Local generated apps use separate project origins. No public host is allowed.
+      GOTRUE_URI_ALLOW_LIST: http://*.bump.localhost:${BUMP_LOCAL_SUPABASE_CONTENT_PORT}/**,http://*.published.bump.localhost:${BUMP_LOCAL_SUPABASE_CONTENT_PORT}/**,http://127.0.0.1:${BUMP_LOCAL_SUPABASE_CONTENT_PORT}/**,http://localhost:${BUMP_LOCAL_SUPABASE_CONTENT_PORT}/**,http://127.0.0.1:54324/**
+      GOTRUE_DISABLE_SIGNUP: ${BUMP_LOCAL_SUPABASE_DISABLE_SIGNUP:-false}
+      GOTRUE_JWT_ADMIN_ROLES: service_role
+      GOTRUE_JWT_AUD: authenticated
+      GOTRUE_JWT_DEFAULT_GROUP_NAME: authenticated
+      GOTRUE_JWT_EXP: 3600
+      GOTRUE_JWT_SECRET: ${BUMP_LOCAL_SUPABASE_JWT_SECRET:?Start with scripts/local-supabase.mjs}
+      GOTRUE_JWT_ISSUER: http://127.0.0.1:54321/auth/v1
+      GOTRUE_EXTERNAL_EMAIL_ENABLED: ${BUMP_LOCAL_SUPABASE_EMAIL_ENABLED:-true}
+      GOTRUE_EXTERNAL_ANONYMOUS_USERS_ENABLED: "false"
+      GOTRUE_EXTERNAL_PHONE_ENABLED: "false"
+      GOTRUE_MAILER_AUTOCONFIRM: ${BUMP_LOCAL_SUPABASE_MAILER_AUTOCONFIRM:-false}
+      GOTRUE_MAILER_SECURE_EMAIL_CHANGE_ENABLED: "true"
+      GOTRUE_SMTP_ADMIN_EMAIL: auth@bump.local
+      GOTRUE_SMTP_HOST: mailpit
+      GOTRUE_SMTP_PORT: 1025
+      GOTRUE_SMTP_SENDER_NAME: Bump local app authentication
+      GOTRUE_SMTP_MAX_FREQUENCY: 1s
+      GOTRUE_RATE_LIMIT_EMAIL_SENT: 1000
+      GOTRUE_RATE_LIMIT_TOKEN_REFRESH: 1000
+      GOTRUE_MAILER_URLPATHS_INVITE: /auth/v1/verify
+      GOTRUE_MAILER_URLPATHS_CONFIRMATION: /auth/v1/verify
+      GOTRUE_MAILER_URLPATHS_RECOVERY: /auth/v1/verify
+      GOTRUE_MAILER_URLPATHS_EMAIL_CHANGE: /auth/v1/verify
+      LOG_LEVEL: warn
+    healthcheck:
+      test: [CMD, wget, --no-verbose, --tries=1, --spider, http://localhost:9999/health]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  data-bootstrap:
+    image: postgres:17.11-alpine3.24@sha256:18cfe3ef5e6815560c98237d6216d1e5119702fb0f3894c8785dd58b8bbe5d73
+    depends_on:
+      auth: { condition: service_healthy }
+    environment:
+      BUMP_LOCAL_SUPABASE_DB_PASSWORD: ${BUMP_LOCAL_SUPABASE_DB_PASSWORD:?Start with scripts/local-supabase.mjs}
+      BUMP_LOCAL_SUPABASE_REST_DB_PASSWORD: ${BUMP_LOCAL_SUPABASE_REST_DB_PASSWORD:?Start with scripts/local-supabase.mjs}
+    entrypoint: [/bin/sh, /bootstrap-data.sh]
+    volumes:
+      - ./dev/supabase-local/bootstrap-data.sh:/bootstrap-data.sh:ro
+    restart: "no"
+
+  rest:
+    image: postgrest/postgrest:v13.0.7@sha256:0a46780309a604cdc8b56c776c6e5e15788ce58174d709e40459ab5a2d44d228
+    depends_on:
+      data-bootstrap: { condition: service_completed_successfully }
+    environment:
+      PGRST_DB_URI: postgres://authenticator:${BUMP_LOCAL_SUPABASE_REST_DB_PASSWORD}@db:5432/postgres
+      PGRST_DB_SCHEMAS: public
+      PGRST_DB_ANON_ROLE: anon
+      PGRST_JWT_SECRET: ${BUMP_LOCAL_SUPABASE_JWT_SECRET:?Start with scripts/local-supabase.mjs}
+      PGRST_DB_MAX_ROWS: 1000
+      PGRST_SERVER_PORT: 3000
+      PGRST_LOG_LEVEL: warn
+    restart: unless-stopped
+
+  gateway:
+    image: nginx:1.31.6-alpine3.24@sha256:d0a6faaed2491faecdb9021f449e8edd7b1bbba246fe2ddf7eba63cccd5b9803
+    depends_on:
+      auth: { condition: service_healthy }
+      rest: { condition: service_started }
+    environment:
+      BUMP_LOCAL_SUPABASE_ANON_KEY: ${BUMP_LOCAL_SUPABASE_ANON_KEY:?Start with scripts/local-supabase.mjs}
+      BUMP_LOCAL_SUPABASE_SERVICE_ROLE_KEY: ${BUMP_LOCAL_SUPABASE_SERVICE_ROLE_KEY:?Start with scripts/local-supabase.mjs}
+      NGINX_ENVSUBST_FILTER: ^BUMP_LOCAL_SUPABASE_
+    ports: ["127.0.0.1:54321:8080"]
+    volumes:
+      - ./dev/supabase-local/gateway.conf.template:/etc/nginx/templates/default.conf.template:ro
+    healthcheck:
+      test: [CMD, wget, --no-verbose, --tries=1, --spider, http://127.0.0.1:8080/auth/v1/health]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  mailpit:
+    image: axllent/mailpit:v1.31.1@sha256:98b916bd3c8d61f7633a52d3ea2f58d00620cb01ca57ab59edde68c347a95365
+    environment:
+      MP_DATABASE: /data/mailpit.db
+      MP_MAX_MESSAGES: 500
+      MP_SMTP_AUTH_ACCEPT_ANY: "true"
+      MP_SMTP_AUTH_ALLOW_INSECURE: "true"
+    ports: ["127.0.0.1:54323:8025"]
+    volumes: [mail-data:/data]
+
+networks:
+  default:
+    name: bumpai-supabase-local
+volumes:
+  auth-data:
+  mail-data:

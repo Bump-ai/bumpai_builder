@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="referrer" content="no-referrer"><title>Bump AI</title></head><body>
+<script>
+  // Keep the tag in a document with a fixed URL, title and empty referrer.
+  const origin = "https://builder.example.com";
+  const id = ""; // Configure only with your own measurement ID.
+  let previous = "";
+  let initialized = false;
+  window.dataLayer = [];
+  function gtag() { window.dataLayer.push(arguments); }
+
+  function hasAdConsent(consentId) {
+    return typeof consentId === "string" &&
+      /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/.test(consentId) &&
+      localStorage.getItem("bump-ads-measurement") === consentId &&
+      navigator.globalPrivacyControl !== true;
+  }
+
+  function writeAdContext(consentId) {
+    gtag("get", id, "client_id", clientId => {
+      if (!/^\d{1,20}\.\d{1,20}$/.test(clientId)) return;
+      gtag("get", id, "session_id", sessionId => {
+        if (!hasAdConsent(consentId) || !/^\d{9,12}$/.test(sessionId)) return;
+        document.cookie = "__Host-bump_ads_context=" + consentId + "_" + clientId + "_" + sessionId +
+          "; Path=/; Secure; SameSite=Lax; Max-Age=2592000";
+      });
+    });
+  }
+
+  window.addEventListener("message", event => {
+    if (!id || location.origin !== origin || parent === window || parent !== event.source || event.origin !== origin) return;
+    if (navigator.globalPrivacyControl === true) return;
+    const choice = localStorage.getItem("bump-analytics-consent");
+    if (choice !== "allowed" && !(event.data?.automatic === true && (choice === null || choice === "regional"))) return;
+    const path = event.data?.page;
+    if (typeof path !== "string" || !/^\/(?:about|affiliates|billing|blog|contact|dashboard|docs|my-tickets|pricing|privacy|projects(?:\/builder)?|settings|support|terms|welcome|workspaces)?$/.test(path)) return;
+    const consentId = event.data?.adConsent;
+    const ads = hasAdConsent(consentId);
+    const pageUrl = new URL(origin + path);
+    if (ads) {
+      for (const key of ["gclid", "gbraid", "wbraid"]) {
+        const value = event.data?.clicks?.[key];
+        if (typeof value === "string" && /^[A-Za-z0-9_-]{8,200}$/.test(value)) pageUrl.searchParams.set(key, value);
+      }
+    }
+    const page = {page_location: pageUrl.href, page_title: path === "/" ? "Home" : path.slice(1), page_referrer: previous};
+    if (!initialized) {
+      initialized = true;
+      const adStorage = ads ? "granted" : "denied";
+      gtag("consent", "default", {analytics_storage:"granted", ad_storage:adStorage, ad_user_data:adStorage, ad_personalization:"denied"});
+      gtag("js", new Date());
+      gtag("config", id, {...page, send_page_view:false, allow_google_signals:false, allow_ad_personalization_signals:false, cookie_domain:"builder.example.com"});
+      const script = document.createElement("script");
+      script.async = true;
+      script.src = "https://www.googletagmanager.com/gtag/js?id=" + id;
+      document.head.append(script);
+    }
+    gtag("set", page);
+    gtag("event", "page_view", page);
+    if (ads) writeAdContext(consentId);
+    previous = origin + path;
+  });
+</script></body></html>

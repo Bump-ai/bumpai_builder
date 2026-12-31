@@ -1,0 +1,48 @@
+name: bumpai-local
+services:
+  postgres:
+    image: postgres:17.11-alpine@sha256:266d3c257594e195b309ae9d1805e54c788f1d7b375f56bf6c367aac6c917e7b
+    environment:
+      POSTGRES_USER: bump_local_admin
+      POSTGRES_PASSWORD: ${BUMP_LOCAL_DATABASE_PASSWORD:?Use the Bump local launcher}
+      POSTGRES_DB: postgres
+    ports: ["127.0.0.1:${BUMP_LOCAL_DATABASE_PORT:-55432}:5432"]
+    volumes: [postgres-data:/var/lib/postgresql/data]
+    healthcheck:
+      test: [CMD-SHELL, "pg_isready -U bump_local_admin -d postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+  mongo:
+    image: mongo:8.0@sha256:b9924c330a8bbc5800fe9c69f04a84e221eca7b28fd049a0354147d9908fa142
+    command: [mongod, --replSet, rs0, --bind_ip_all]
+    ports: ["127.0.0.1:${BUMP_LOCAL_MONGO_PORT:-27017}:27017"]
+    volumes: [mongo-data:/data/db]
+    healthcheck:
+      test: [CMD, mongosh, --quiet, --eval, "db.adminCommand('ping').ok"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+  redis:
+    image: redis:7.4.12-alpine@sha256:8da19c7399dca900c6822a1cf30f9d2285585e2c4b457ff4095b0f4500054d3f
+    command: [redis-server, --appendonly, "yes"]
+    ports: ["127.0.0.1:${BUMP_LOCAL_REDIS_PORT:-6379}:6379"]
+    volumes: [redis-data:/data]
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  storage:
+    image: fsouza/fake-gcs-server:1.52.3
+    command: ["-scheme", "http", "-port", "4443", "-backend", "filesystem", "-filesystem-root", "/storage", "-external-url", "http://127.0.0.1:${BUMP_LOCAL_STORAGE_PORT:-4443}", "-public-host", "127.0.0.1:${BUMP_LOCAL_STORAGE_PORT:-4443}"]
+    ports: ["127.0.0.1:${BUMP_LOCAL_STORAGE_PORT:-4443}:4443"]
+    volumes: [storage-data:/storage]
+networks:
+  default:
+    name: bumpai-local
+volumes:
+  postgres-data:
+  mongo-data:
+  redis-data:
+  storage-data:

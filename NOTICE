@@ -1,0 +1,24 @@
+Bump AI Builder
+Copyright 2026 Bump AI contributors
+Source: https://github.com/Bump-ai/bumpai_builder
+License: LicenseRef-Bump-AI-Community-1.0
+Licensing contact: Danish Bangash <danishbangash@gmail.com>
+
+This distribution identifies its origin through static HTML metadata,
+a CSS property, a response header and two public JSON routes. These
+identifiers are the same on every installation. They do not contact
+the authors, identify visitors or grant access to an installation.
+
+HTML application-lineage: orchard-f27c.83a1.6b09
+Client studio-distribution: lattice.18bc9d1e.af54
+CSS --studio-lineage: cobalt-6dae-410f-92c8
+HTTP X-Studio-Lineage: arc-7b299f05-1de3
+GET /.well-known/studio-origin-3c94be71
+GET /api/studio/lineage-0d82bf6a (quartz-ae18.510e.298b)
+
+These identifiers indicate common code ancestry. A deployment may have
+a separate commercial agreement. They do not establish a violation.
+
+The bundled Inter and JetBrains Mono fonts are distributed under the
+SIL Open Font License 1.1. See the notices in src/app/fonts.
+Third party dependencies retain their respective licenses.

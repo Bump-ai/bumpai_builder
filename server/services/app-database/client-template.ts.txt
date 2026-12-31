@@ -1,0 +1,166 @@
+// Bump-managed application database v1.
+import { databaseConfig } from "./config";
+export type Predicate =
+  | { op: "and" | "or"; conditions: Predicate[] }
+  | {
+      column: string;
+      op:
+        | "eq"
+        | "ne"
+        | "lt"
+        | "lte"
+        | "gt"
+        | "gte"
+        | "in"
+        | "is_null"
+        | "contains";
+      value?: unknown;
+    };
+export type DataQuery = {
+  table: string;
+  action: "select" | "insert" | "update" | "delete";
+  values?: Record<string, unknown>;
+  filters?: Record<string, unknown>;
+  where?: Predicate;
+  columns?: string[];
+  order?: { column: string; descending?: boolean }[];
+  after?: Record<string, unknown>;
+  limit?: number;
+  offset?: number;
+  orderBy?: string;
+  descending?: boolean;
+  expectedAffectedRows?: number;
+  aggregate?: {
+    metrics: {
+      name: string;
+      op: "count" | "sum" | "avg" | "min" | "max";
+      column?: string;
+    }[];
+    groupBy?: string[];
+  };
+  include?: {
+    name: string;
+    table: string;
+    foreignKey: string;
+    relation?: "children" | "parent";
+    columns?: string[];
+    limit?: number;
+  }[];
+};
+export type DataResult<T = Record<string, unknown>> = {
+  rows: T[];
+  rowCount: number;
+};
+export type DataRequest = { signal?: AbortSignal; timeoutMs?: number };
+export class DatabaseRequestError extends Error {
+  public status: number;
+  public code?: string;
+  public outcomeUncertain: boolean;
+  constructor(message: string, status: number, code?: string) {
+    super(message);
+    this.status = status;
+    this.code = code;
+    this.outcomeUncertain = code === 'APP_DATABASE_WRITE_UNCERTAIN';
+    this.name = "DatabaseRequestError";
+  }
+}
+async function request<T>(
+  input: unknown,
+  options: DataRequest = {},
+): Promise<T> {
+  let token: string | null = null;
+  try {
+    token = localStorage.getItem(
+      "bump-app-session-" + databaseConfig.projectId,
+    );
+  } catch {
+    /* Public reads have no session. */
+  }
+  const read = (input as {action?:string})?.action === 'select';
+  const timeoutMs=options.timeoutMs??(read?8000:15000);
+  if(!Number.isInteger(timeoutMs)||timeoutMs<1||timeoutMs>30000)throw new DatabaseRequestError('timeoutMs must be 1–30000.',0,'APP_DATABASE_REQUEST_INVALID');
+  for(let attempt=0;attempt<(read?2:1);attempt++){
+    if(options.signal?.aborted)throw options.signal.reason??new DOMException('Request cancelled.','AbortError');
+    const controller=new AbortController();
+    const cancel=()=>controller.abort(options.signal?.reason??new DOMException('Request cancelled.','AbortError'));
+    options.signal?.addEventListener('abort',cancel,{once:true});
+    let rejectAbort:(reason:unknown)=>void=()=>{};
+    const aborted=new Promise<never>((_resolve,reject)=>{rejectAbort=reject;});
+    const onAbort=()=>rejectAbort(controller.signal.reason);
+    controller.signal.addEventListener('abort',onAbort,{once:true});
+    const timer=setTimeout(()=>controller.abort(new DOMException('Database request timed out.','TimeoutError')),timeoutMs);
+    try{
+      const {response,result}=await Promise.race([(async()=>{const response=await fetch(
+    databaseConfig.origin + "/api/app-data/" + databaseConfig.projectId,
+    {
+      method: "POST",
+      credentials: "omit",
+      signal: controller.signal,
+      headers: {
+        "Content-Type": "application/json",
+        ...(token ? { Authorization: "Bearer " + token } : {}),
+      },
+      body: JSON.stringify(input),
+    },
+  );return {response,result:await response.json()};})(),aborted]);
+  if (!response.ok)
+    throw new DatabaseRequestError(
+      result.error || "The database request failed.",
+      response.status,
+      result.code,
+    );
+      return result;
+    }catch(error){
+      if(error instanceof DatabaseRequestError)throw error;
+      if(options.signal?.aborted&&read)throw options.signal.reason??error;
+      if(read&&attempt===0&&!options.signal?.aborted)continue;
+      throw new DatabaseRequestError(read?'Could not load saved data. Check your connection and try again.':'The save response was lost or cancelled. The operation may have completed. Re-read saved data before retrying; reuse the original key for a transaction.',0,read?'APP_DATABASE_NETWORK_ERROR':'APP_DATABASE_WRITE_UNCERTAIN');
+    }finally{clearTimeout(timer);options.signal?.removeEventListener('abort',cancel);controller.signal.removeEventListener('abort',onAbort);}
+  }
+  throw new DatabaseRequestError('The database request did not complete.',0,'APP_DATABASE_NETWORK_ERROR');
+}
+export function query<T = Record<string, unknown>>(
+  input: DataQuery,
+  options: DataRequest = {},
+): Promise<DataResult<T>> {
+  return request(input, options);
+}
+export const database = {
+  query,
+  select: <T = Record<string, unknown>,>(
+    table: string,
+    options: Omit<DataQuery, "table" | "action" | "values"> = {},
+    requestOptions: DataRequest = {},
+  ) => query<T>({ ...options, table, action: "select" }, requestOptions),
+  insert: <T = Record<string, unknown>,>(
+    table: string,
+    values: Record<string, unknown>,
+    options: DataRequest = {},
+  ) => query<T>({ table, action: "insert", values },options),
+  update: <T = Record<string, unknown>,>(
+    table: string,
+    id: string,
+    values: Record<string, unknown>,
+    options: DataRequest = {},
+  ) =>
+    query<T>({
+      table,
+      action: "update",
+      filters: { id },
+      values,
+      expectedAffectedRows: 1,
+    },options),
+  remove: (table: string, id: string, options: DataRequest = {}) =>
+    query({
+      table,
+      action: "delete",
+      filters: { id },
+      expectedAffectedRows: 1,
+    },options),
+  transaction: (
+    steps: DataQuery[],
+    key: string,
+    options: DataRequest = {},
+  ): Promise<{ replayed: boolean; results: DataResult[] }> =>
+    request({ action: "transaction", key, steps }, options),
+};

@@ -1,0 +1,153 @@
+# File: Dockerfile.vite
+# PLAYWRIGHT_BASE_IMAGE is supplied by release tooling and must include the
+# exact v1.64.1-jammy tag plus an immutable @sha256 digest.
+# Base image with Browsers (Chromium) for Runtime Diagnostics
+#
+# ⚠️ SINGLE SOURCE OF TRUTH for the Playwright version.
+# The base image bakes in the browser binaries; the npm `playwright` package must
+# match them EXACTLY or Playwright refuses to launch with:
+#   "browserType.launch: Executable doesn't exist at /ms-playwright/..."
+# Bump ONLY this ARG to update Playwright — it drives both the base image tag and
+# the npm install below, so the two can never drift apart again.
+# (CI derives PLAYWRIGHT_VERSION from server/agent/package.json.)
+ARG PLAYWRIGHT_VERSION=1.64.1
+ARG PLAYWRIGHT_BASE_IMAGE=mcr.microsoft.com/playwright:v1.64.1-jammy@sha256:a3966b653e8d48a30901889081b616307fca73e0d843a117fadf6609397dac38
+FROM ${PLAYWRIGHT_BASE_IMAGE} AS prepared-runner
+
+# ARGs declared before FROM are not visible after it — redeclare to use it below.
+ARG PLAYWRIGHT_VERSION
+
+# 1. Setup Agent Directory
+WORKDIR /agent
+
+# Apply Ubuntu security updates, then install only the runtime tools needed for
+# signed uploads and incremental checkpoints.
+ARG BUMP_SECURITY_REFRESH_EPOCH=clean
+RUN test -n "$BUMP_SECURITY_REFRESH_EPOCH" && apt-get update && \
+    DEBIAN_FRONTEND=noninteractive apt-get upgrade -y && \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends curl git && \
+    DEBIAN_FRONTEND=noninteractive apt-get purge -y gstreamer1.0-plugins-bad libgstreamer-plugins-bad1.0-0 && \
+    rm -rf /var/lib/apt/lists/*
+
+# The runner's locked project-restore fallback needs npm at runtime. Replace the
+# base image's vulnerable npm dependency tree with this fixed version.
+RUN npm install --global npm@12.0.2 tar@7.5.21 brace-expansion@5.0.12 ip-address@10.3.1 undici@6.29.1 http-cache-semantics@4.3.0 source-map-js@1.2.2 bun@1.4.4 && \
+    rm -rf /usr/lib/node_modules/npm/node_modules/brace-expansion \
+      /usr/lib/node_modules/npm/node_modules/ip-address \
+      /usr/lib/node_modules/npm/node_modules/tar \
+      /usr/lib/node_modules/npm/node_modules/undici \
+      /usr/lib/node_modules/npm/node_modules/http-cache-semantics && \
+    cp -a /usr/lib/node_modules/brace-expansion \
+      /usr/lib/node_modules/npm/node_modules/brace-expansion && \
+    cp -a /usr/lib/node_modules/ip-address \
+      /usr/lib/node_modules/npm/node_modules/ip-address && \
+    cp -a /usr/lib/node_modules/tar \
+      /usr/lib/node_modules/npm/node_modules/tar && \
+    cp -a /usr/lib/node_modules/undici \
+      /usr/lib/node_modules/npm/node_modules/undici && \
+    cp -a /usr/lib/node_modules/http-cache-semantics \
+      /usr/lib/node_modules/npm/node_modules/http-cache-semantics && \
+    npm --version
+
+# Install the exact locked agent dependency graph. Playwright in package.json is
+# pinned to the same version as PLAYWRIGHT_VERSION and is asserted below.
+COPY server/agent/package.json server/agent/pnpm-lock.yaml server/agent/pnpm-workspace.yaml ./
+RUN test "$(node -p "require('./package.json').dependencies.playwright")" = "$PLAYWRIGHT_VERSION" && \
+    npm install --global pnpm@12.16.1 && \
+    pnpm install --frozen-lockfile --ignore-scripts
+
+# Safety net: install the exact Chromium build this Playwright version needs.
+# No-op when the pinned version matches the base image (browser already present);
+# self-heals if a future template/dependency ever drags playwright out of lockstep.
+RUN npx playwright install chromium && \
+    node -e "const fs=require('fs'); const {chromium}=require('playwright'); if(!fs.existsSync(chromium.executablePath())) throw new Error('Pinned Chromium executable is missing')"
+
+# Copy the Web Agent scripts
+COPY server/agent/vite-agent.js ./server.js
+COPY server/agent/compile-preflight.js ./compile-preflight.js
+COPY server/agent/auth-router-order.js ./auth-router-order.js
+COPY server/agent/verify-project-build.js ./verify-project-build.js
+COPY server/agent/compile-preflight.test.cjs ./compile-preflight.test.cjs
+COPY server/agent/dependency-fingerprint.js ./dependency-fingerprint.js
+COPY server/agent/live-project.js ./live-project.js
+COPY server/agent/preview-updates.js ./preview-updates.js
+COPY server/agent/screenshot-readiness.js ./screenshot-readiness.js
+COPY server/agent/inspect-preview.js ./inspect-preview.js
+COPY server/agent/gateway.js ./gateway.js
+COPY server/agent/security.js ./security.js
+COPY server/agent/traffic-gate.js ./traffic-gate.js
+COPY server/agent/runtime-check.js ./runtime-check.js
+COPY server/agent/database-ui-journeys.js ./database-ui-journeys.js
+COPY server/agent/runtime-diagnostics.js ./runtime-diagnostics.js
+COPY server/agent/runtime-images.js ./runtime-images.js
+COPY server/agent/runtime-images.test.cjs ./runtime-images.test.cjs
+COPY server/agent/runtime-favicon.js ./runtime-favicon.js
+COPY server/agent/runtime-favicon.test.cjs ./runtime-favicon.test.cjs
+COPY server/agent/runtime-brand.js ./runtime-brand.js
+COPY server/agent/runtime-brand.test.cjs ./runtime-brand.test.cjs
+COPY server/agent/local-supabase-routing.js ./local-supabase-routing.js
+COPY server/agent/local-app-auth-routing.js ./local-app-auth-routing.js
+COPY server/agent/vite-proxy-error.js ./vite-proxy-error.js
+COPY server/agent/preview-loading-page.js ./preview-loading-page.js
+COPY server/agent/preview-interactions-html.js ./preview-interactions-html.js
+COPY public/preview-interactions.js ./preview-interactions.js
+COPY server/agent/start-vite.sh ./start-vite.sh
+
+# 🛡️ STATIC ANALYSIS & SYNTAX CHECK
+# 1. node -c: Checks for basic JS syntax errors
+# 2. eslint: Checks for "static" errors like undefined variables using Flat Config
+RUN echo 'import globals from "globals"; export default [{ languageOptions: { globals: globals.node }, rules: { "no-undef": "error", "no-unused-vars": "warn" } }, { files: ["screenshot-readiness.js", "runtime-images.js", "runtime-favicon.js", "runtime-brand.js"], languageOptions: { globals: globals.browser } }];' > eslint.config.mjs && \
+    node -c ./server.js && node -c ./gateway.js && node -c ./security.js && node -c ./traffic-gate.js && node -c ./runtime-check.js && node -c ./runtime-diagnostics.js && node -c ./runtime-images.js && node -c ./runtime-favicon.js && node -c ./runtime-brand.js && node -c ./dependency-fingerprint.js && node -c ./screenshot-readiness.js && node -c ./local-supabase-routing.js && node -c ./compile-preflight.js && node -c ./verify-project-build.js && node -c ./preview-loading-page.js && \
+    npx eslint ./server.js ./gateway.js ./security.js ./traffic-gate.js ./runtime-check.js ./runtime-diagnostics.js ./runtime-images.js ./runtime-favicon.js ./runtime-brand.js ./dependency-fingerprint.js ./screenshot-readiness.js ./local-supabase-routing.js ./compile-preflight.js ./verify-project-build.js ./preview-loading-page.js
+
+# Verify real image, favicon, and brand-colour inspection with the Chromium shipped in this runner.
+RUN node --test ./runtime-images.test.cjs ./runtime-favicon.test.cjs ./runtime-brand.test.cjs && rm ./runtime-images.test.cjs ./runtime-favicon.test.cjs ./runtime-brand.test.cjs
+
+RUN pnpm prune --prod && pnpm store prune && npm cache clean --force && \
+    rm -rf /root/.npm /root/.cache/node/corepack
+
+RUN sed -i 's/\r$//' ./start-vite.sh && chmod +x ./start-vite.sh
+
+# 3. Setup User App Directory
+WORKDIR /app
+# The release pipeline supplies the already-published, content-addressed
+# template as a named BuildKit context and verifies its digest before Docker
+# runs. Bake the same locked template into every clean warm runner.
+COPY --from=runner_template runner-template.tar.gz /tmp/runner-template.tar.gz
+RUN tar -xzf /tmp/runner-template.tar.gz -C /app && \
+    rm -f /tmp/runner-template.tar.gz && \
+    node /agent/dependency-fingerprint.js && \
+    rm -rf /app/node_modules/source-map-js && \
+    cp -a /usr/lib/node_modules/source-map-js /app/node_modules/source-map-js && \
+    node -e "if (require('/app/node_modules/source-map-js/package.json').version !== '1.2.2') process.exit(1)" && \
+    node --test /agent/compile-preflight.test.cjs && rm /agent/compile-preflight.test.cjs && \
+    git init -q && \
+    git config user.name 'Bump AI Runner' && \
+    git config user.email 'runner@bumpai.local' && \
+    printf '%s\n' 'node_modules/' 'dist/' '.next/' '.bumpai/' >> .git/info/exclude && \
+    git add . && \
+    git -c commit.gpgsign=false commit --allow-empty -qm 'Project template baseline' && \
+    chown -R 2000:2000 /app && chmod 0750 /app
+
+# Ship only the cleaned filesystem. The upstream Playwright image contains
+# temporary Azure download URLs in old npm-cache layers; deleting those files
+# in a later layer does not remove the bytes from the distributed image.
+RUN rm -rf /root/.npm /root/.cache/node/corepack /tmp/npm-* && \
+    test ! -d /root/.npm
+FROM scratch
+COPY --from=prepared-runner / /
+# Preserve the official base's runtime environment across the stage boundary.
+ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    LANG=C.UTF-8 \
+    LC_ALL=C.UTF-8 \
+    PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+WORKDIR /app
+RUN node --version && npm --version && bun --version && (cd /agent && pnpm --version) && \
+    node -e "const {chromium}=require('/agent/node_modules/playwright'); (async()=>{const browser=await chromium.launch({headless:true,args:['--no-sandbox']}); const page=await browser.newPage(); await page.setContent('<title>Runner runtime ready</title>'); if(await page.title()!=='Runner runtime ready')process.exit(1); await browser.close()})().catch(error=>{console.error(error);process.exit(1)})" && \
+    rm -rf /root/.npm
+
+# 4. Execution
+EXPOSE 3000
+
+# Start the Agent
+CMD ["/agent/start-vite.sh"]

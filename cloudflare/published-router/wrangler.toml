@@ -1,0 +1,45 @@
+name = "bumpai-preview-router"
+main = "src/worker.js"
+compatibility_date = "2026-08-09"
+workers_dev = false
+preview_urls = false
+
+[env.dev]
+name = "{{DEV_WORKER_NAME}}"
+routes = [
+  { pattern = "{{DEV_STATIC_DOMAIN}}/*", zone_name = "{{DEV_STATIC_DOMAIN}}" },
+  { pattern = "*.{{DEV_STATIC_DOMAIN}}/*", zone_name = "{{DEV_STATIC_DOMAIN}}" },
+  { pattern = "*/*", zone_name = "{{DEV_STATIC_DOMAIN}}" }
+]
+kv_namespaces = [
+  { binding = "BUMPAI_DOMAINS", id = "{{DEV_KV_NAMESPACE_ID}}" }
+]
+
+[env.dev.vars]
+ENVIRONMENT = "dev"
+STATIC_DOMAIN = "{{DEV_STATIC_DOMAIN}}"
+LIVE_RUNNER_DOMAIN = "{{DEV_LIVE_RUNNER_DOMAIN}}"
+EXPRESS_ORIGIN = "https://{{DEV_MAIN_DOMAIN}}"
+EXPRESS_HOST = "{{DEV_MAIN_DOMAIN}}"
+PUBLISHED_BUCKET = "{{DEV_PUBLISHED_BUCKET}}"
+STATIC_APEX_PREFIX = "{{DEV_STATIC_APEX_PREFIX}}"
+
+[env.prod]
+name = "{{PROD_WORKER_NAME}}"
+routes = [
+  { pattern = "{{PROD_STATIC_DOMAIN}}/*", zone_name = "{{PROD_STATIC_DOMAIN}}" },
+  { pattern = "*.{{PROD_STATIC_DOMAIN}}/*", zone_name = "{{PROD_STATIC_DOMAIN}}" },
+  { pattern = "*/*", zone_name = "{{PROD_STATIC_DOMAIN}}" }
+]
+kv_namespaces = [
+  { binding = "BUMPAI_DOMAINS", id = "{{PROD_KV_NAMESPACE_ID}}" }
+]
+
+[env.prod.vars]
+ENVIRONMENT = "prod"
+STATIC_DOMAIN = "{{PROD_STATIC_DOMAIN}}"
+LIVE_RUNNER_DOMAIN = "{{PROD_LIVE_RUNNER_DOMAIN}}"
+EXPRESS_ORIGIN = "https://{{PROD_MAIN_DOMAIN}}"
+EXPRESS_HOST = "{{PROD_MAIN_DOMAIN}}"
+PUBLISHED_BUCKET = "{{PROD_PUBLISHED_BUCKET}}"
+STATIC_APEX_PREFIX = "{{PROD_STATIC_APEX_PREFIX}}"

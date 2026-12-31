@@ -1,0 +1,17 @@
+// Bump Supabase Auth integration v1.
+import type { ReactNode } from 'react';
+import { Navigate, Outlet, useLocation } from 'react-router-dom';
+import { useAuth } from './AuthProvider';
+import { safeReturnPath } from './client';
+
+/** Client navigation guard. Protect database rows with Supabase RLS as well. */
+export function ProtectedRoute({ children }: { children?: ReactNode }) {
+  const { user, loading, recovering } = useAuth();
+  const location = useLocation();
+  if (loading) return <p role="status">Restoring your session…</p>;
+  if (!user || recovering) {
+    const returnTo = safeReturnPath(`${location.pathname}${location.search}`);
+    return <Navigate to="/auth" replace state={{ returnTo }} />;
+  }
+  return children ?? <Outlet />;
+}

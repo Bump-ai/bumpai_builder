@@ -1,0 +1,20 @@
+// Bump-managed application database v1.
+import { databaseConfig } from './config';
+export type DataQuery = { table: string; action: 'select' | 'insert' | 'update' | 'delete'; values?: Record<string, unknown>; filters?: Record<string, unknown>; limit?: number; offset?: number; orderBy?: string; descending?: boolean };
+export async function query<T = Record<string, unknown>>(input: DataQuery): Promise<{ rows: T[]; rowCount: number }> {
+  let token: string | null = null;
+  try { token = localStorage.getItem('bump-app-session-' + databaseConfig.projectId); } catch { /* Signed-out public reads still work. */ }
+  const response = await fetch(databaseConfig.origin + '/api/app-data/' + databaseConfig.projectId, {
+    method: 'POST', credentials: 'omit', headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) }, body: JSON.stringify(input),
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || 'The database request failed.');
+  return result;
+}
+export const database = {
+  query,
+  select: <T = Record<string, unknown>>(table: string, options: Omit<DataQuery, 'table' | 'action' | 'values'> = {}) => query<T>({ ...options, table, action: 'select' }),
+  insert: <T = Record<string, unknown>>(table: string, values: Record<string, unknown>) => query<T>({ table, action: 'insert', values }),
+  update: <T = Record<string, unknown>>(table: string, id: string, values: Record<string, unknown>) => query<T>({ table, action: 'update', filters: { id }, values }),
+  remove: (table: string, id: string) => query({ table, action: 'delete', filters: { id } }),
+};

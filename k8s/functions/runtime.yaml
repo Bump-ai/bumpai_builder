@@ -1,0 +1,227 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: bumpai-functions-{{ENVIRONMENT_LOWER}}
+  labels:
+    builder.example.org/function-sandbox: "true"
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: bumpai-function-untrusted
+  namespace: bumpai-functions-{{ENVIRONMENT_LOWER}}
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: bumpai-function-controller
+  namespace: bumpai-platform
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: function-resources
+  namespace: bumpai-functions-{{ENVIRONMENT_LOWER}}
+rules:
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [get, list, watch, create, delete]
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [get, list, create, update, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: function-controller
+  namespace: bumpai-functions-{{ENVIRONMENT_LOWER}}
+subjects:
+  - kind: ServiceAccount
+    name: bumpai-function-controller
+    namespace: bumpai-platform
+roleRef:
+  { apiGroup: rbac.authorization.k8s.io, kind: Role, name: function-resources }
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: function-runtime-bounds
+  namespace: bumpai-functions-{{ENVIRONMENT_LOWER}}
+spec:
+  hard:
+    pods: "{{FUNCTION_POD_QUOTA}}"
+    requests.cpu: "{{FUNCTION_REQUEST_CPU_QUOTA}}"
+    requests.memory: "{{FUNCTION_REQUEST_MEMORY_QUOTA}}"
+    limits.cpu: "{{FUNCTION_LIMIT_CPU_QUOTA}}"
+    limits.memory: "{{FUNCTION_LIMIT_MEMORY_QUOTA}}"
+    secrets: "32"
+    configmaps: "0"
+    persistentvolumeclaims: "0"
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: function-default-deny
+  namespace: bumpai-functions-{{ENVIRONMENT_LOWER}}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: function-broker-only
+  namespace: bumpai-functions-{{ENVIRONMENT_LOWER}}
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: bumpai-function }
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: bumpai-platform }
+          podSelector:
+            matchLabels: { app.kubernetes.io/name: bumpai-main }
+      ports:
+        - { protocol: TCP, port: 3031 }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: bumpai-function-broker
+  namespace: bumpai-platform
+spec:
+  selector: { app.kubernetes.io/name: bumpai-main }
+  ports:
+    - { name: function-broker, port: 3031, targetPort: 3031 }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: bumpai-function-controller
+  namespace: bumpai-platform
+spec:
+  replicas: 1
+  strategy:
+    rollingUpdate: { maxSurge: 1, maxUnavailable: 0 }
+  selector:
+    matchLabels: { app.kubernetes.io/name: bumpai-function-controller }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: bumpai-function-controller }
+    spec:
+      serviceAccountName: bumpai-function-controller
+      priorityClassName: bumpai-platform-critical
+      nodeSelector: { bumpai-pool: base }
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: function-controller
+          image: "{{FUNCTION_CONTROLLER_IMAGE_WITH_DIGEST}}"
+          command: [node, --import, tsx, server/function-controller.ts]
+          ports: [{ name: health, containerPort: 3030 }]
+          env:
+            - { name: NODE_ENV, value: production }
+            - { name: NODE_OPTIONS, value: --max-old-space-size=192 }
+            - { name: BUMPAI_ENVIRONMENT, value: "{{ENVIRONMENT_LOWER}}" }
+            - {
+                name: BUMP_FUNCTION_IMAGE,
+                value: "{{FUNCTION_IMAGE_WITH_DIGEST}}",
+              }
+            - name: MONGODB_URI
+              valueFrom:
+                secretKeyRef: { name: app-secrets, key: MONGODB_URI }
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }
+            limits: { cpu: "1", memory: 384Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
+          startupProbe:
+            httpGet: { path: /healthz, port: health }
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 36
+          readinessProbe:
+            httpGet: { path: /healthz, port: health }
+            periodSeconds: 3
+          livenessProbe:
+            httpGet: { path: /healthz, port: health }
+            initialDelaySeconds: 20
+            periodSeconds: 10
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: bumpai-function-pods-{{ENVIRONMENT_LOWER}}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    matchPolicy: Equivalent
+    namespaceSelector: {}
+    objectSelector: {}
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods]
+        scope: "*"
+  validations:
+    - expression: >-
+        object.spec.runtimeClassName == 'gvisor' &&
+        object.spec.serviceAccountName == 'bumpai-function-untrusted' &&
+        object.spec.automountServiceAccountToken == false &&
+        object.spec.enableServiceLinks == false &&
+        object.spec.dnsPolicy == 'None' &&
+        object.spec.dnsConfig.nameservers == ['127.0.0.1'] &&
+        (!has(object.spec.hostNetwork) || !object.spec.hostNetwork) &&
+        (!has(object.spec.hostPID) || !object.spec.hostPID) &&
+        (!has(object.spec.hostIPC) || !object.spec.hostIPC) &&
+        (!has(object.spec.initContainers) || size(object.spec.initContainers) == 0)
+      message: Function pods require gVisor, no platform identity, no host access and no init containers.
+    - expression: >-
+        size(object.spec.containers) == 1 &&
+        object.spec.containers.all(c,
+          c.image == '{{FUNCTION_IMAGE_WITH_DIGEST}}' &&
+          c.command == ['node', '/runtime/cloud-bridge.mjs'] &&
+          (!has(c.args) || size(c.args) == 0) &&
+          (!has(c.envFrom) || size(c.envFrom) == 0) &&
+          c.securityContext.readOnlyRootFilesystem == true &&
+          c.securityContext.allowPrivilegeEscalation == false &&
+          (!has(c.securityContext.privileged) || !c.securityContext.privileged) &&
+          c.securityContext.capabilities.drop.exists(capability, capability == 'ALL'))
+      message: Only the pinned dedicated function runtime and its maintained entry point may run.
+    - expression: >-
+        size(object.spec.volumes) == 1 &&
+        object.spec.volumes.all(v, v.name == 'scratch' && has(v.emptyDir) && v.emptyDir.medium == 'Memory') &&
+        object.spec.containers.all(c,
+          size(c.volumeMounts) == 1 && c.volumeMounts[0].name == 'scratch' && c.volumeMounts[0].mountPath == '/tmp' &&
+          size(c.env) == 4 &&
+          c.env.all(e, e.name in ['NODE_ENV','BUMP_FUNCTION_INVOCATION','BUMP_FUNCTION_BROKER','BUMP_FUNCTION_CAPABILITY']) &&
+          c.env.filter(e,e.name == 'BUMP_FUNCTION_CAPABILITY').all(e,
+            has(e.valueFrom) && has(e.valueFrom.secretKeyRef) &&
+            e.valueFrom.secretKeyRef.name == 'fn-' + object.metadata.labels['builder.example.org/function-invocation'] &&
+            e.valueFrom.secretKeyRef.key == 'capability'))
+      message: Function pods may receive only their invocation capability and bounded temporary storage.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: bumpai-function-pods-{{ENVIRONMENT_LOWER}}
+spec:
+  policyName: bumpai-function-pods-{{ENVIRONMENT_LOWER}}
+  validationActions: [Deny, Audit]
+  matchResources:
+    matchPolicy: Equivalent
+    objectSelector: {}
+    namespaceSelector:
+      matchLabels:
+        {
+          kubernetes.io/metadata.name: "bumpai-functions-{{ENVIRONMENT_LOWER}}",
+        }

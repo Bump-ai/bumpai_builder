@@ -1,0 +1,40 @@
+# File: Dockerfile.mobile
+# Use lightweight Node image (No browsers needed)
+FROM docker.io/library/node:24.22.2-bookworm-slim@sha256:01d566e8d94d8c619591d78652babfccd3c6992a3dffa9ed5ab39e11cf6c70e9
+
+# 1. Setup Agent Directory
+WORKDIR /agent
+
+# Ensure curl is installed for secure Signed URL uploads and procps for process management (ps command)
+RUN apt-get update && apt-get install -y curl procps && rm -rf /var/lib/apt/lists/*
+
+# Initialize package.json
+RUN npm init -y && \
+    npm install express http-proxy-middleware cors eslint globals
+
+# Copy the Mobile Agent script
+COPY server/agent/mobile-agent.js ./server.js
+COPY server/agent/start-mobile.sh ./start-mobile.sh
+
+# 🛡️ STATIC ANALYSIS & SYNTAX CHECK
+# 1. node -c: Checks for basic JS syntax errors
+# 2. eslint: Checks for "static" errors like undefined variables using Flat Config
+RUN echo 'import globals from "globals"; export default [{ languageOptions: { globals: globals.node }, rules: { "no-undef": "error", "no-unused-vars": "warn" } }];' > eslint.config.mjs && \
+    node -c ./server.js && \
+    npx eslint ./server.js
+
+RUN sed -i 's/\r$//' ./start-mobile.sh && chmod +x ./start-mobile.sh
+
+# 3. Setup User App Directory
+WORKDIR /app
+RUN chmod -R 777 /app
+
+# 4. Execution
+# 3000 = Agent API
+# 8081 = Metro Bundler
+EXPOSE 3000 8081
+
+# Start the Agent
+# We set a default env var, though K8s usually overrides it
+ENV SERVICE_MODE=mobile
+CMD ["/agent/start-mobile.sh"]

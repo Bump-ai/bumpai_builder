@@ -1,0 +1,129 @@
+// Bump-managed application database v1.
+import { databaseConfig } from "./config";
+export type Predicate =
+  | { op: "and" | "or"; conditions: Predicate[] }
+  | {
+      column: string;
+      op:
+        | "eq"
+        | "ne"
+        | "lt"
+        | "lte"
+        | "gt"
+        | "gte"
+        | "in"
+        | "is_null"
+        | "contains";
+      value?: unknown;
+    };
+export type DataQuery = {
+  table: string;
+  action: "select" | "insert" | "update" | "delete";
+  values?: Record<string, unknown>;
+  filters?: Record<string, unknown>;
+  where?: Predicate;
+  columns?: string[];
+  order?: { column: string; descending?: boolean }[];
+  after?: Record<string, unknown>;
+  limit?: number;
+  offset?: number;
+  orderBy?: string;
+  descending?: boolean;
+  expectedAffectedRows?: number;
+  aggregate?: {
+    metrics: {
+      name: string;
+      op: "count" | "sum" | "avg" | "min" | "max";
+      column?: string;
+    }[];
+    groupBy?: string[];
+  };
+  include?: {
+    name: string;
+    table: string;
+    foreignKey: string;
+    relation?: "children" | "parent";
+    columns?: string[];
+    limit?: number;
+  }[];
+};
+export type DataResult<T = Record<string, unknown>> = {
+  rows: T[];
+  rowCount: number;
+};
+export type DataRequest = { signal?: AbortSignal };
+export class DatabaseRequestError extends Error {
+  constructor(
+    message: string,
+    public status: number,
+    public code?: string,
+  ) {
+    super(message);
+    this.name = "DatabaseRequestError";
+  }
+}
+async function request<T>(
+  input: unknown,
+  options: DataRequest = {},
+): Promise<T> {
+  let token: string | null = null;
+  try {
+    token = localStorage.getItem(
+      "bump-app-session-" + databaseConfig.projectId,
+    );
+  } catch {
+    /* Public reads have no session. */
+  }
+  const response = await fetch(
+    databaseConfig.origin + "/api/app-data/" + databaseConfig.projectId,
+    {
+      method: "POST",
+      credentials: "omit",
+      signal: options.signal,
+      headers: {
+        "Content-Type": "application/json",
+        ...(token ? { Authorization: "Bearer " + token } : {}),
+      },
+      body: JSON.stringify(input),
+    },
+  );
+  const result = await response.json();
+  if (!response.ok)
+    throw new DatabaseRequestError(
+      result.error || "The database request failed.",
+      response.status,
+      result.code,
+    );
+  return result;
+}
+export function query<T = Record<string, unknown>>(
+  input: DataQuery,
+  options: DataRequest = {},
+): Promise<DataResult<T>> {
+  return request(input, options);
+}
+export const database = {
+  query,
+  select: <T = Record<string, unknown>,>(
+    table: string,
+    options: Omit<DataQuery, "table" | "action" | "values"> = {},
+    requestOptions: DataRequest = {},
+  ) => query<T>({ ...options, table, action: "select" }, requestOptions),
+  insert: <T = Record<string, unknown>,>(
+    table: string,
+    values: Record<string, unknown>,
+  ) => query<T>({ table, action: "insert", values }),
+  update: <T = Record<string, unknown>,>(
+    table: string,
+    id: string,
+    values: Record<string, unknown>,
+  ) => query<T>({ table, action: "update", filters: { id }, values }),
+  remove: (table: string, id: string) =>
+    query({ table, action: "delete", filters: { id } }),
+  transaction: (
+    steps: DataQuery[],
+    key: string,
+    options: DataRequest = {},
+  ): Promise<{ replayed: boolean; results: DataResult[] }> =>
+    request({ action: "transaction", key, steps }, options),
+};

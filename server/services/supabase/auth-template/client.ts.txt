@@ -1,0 +1,119 @@
+// Bump Supabase Auth integration v1. Invitation capability v1. Public configuration only; never add a service-role key.
+import { createClient, type Session } from '@supabase/supabase-js';
+import { supabaseConfig } from './config';
+
+export const supabase = createClient(supabaseConfig.url, supabaseConfig.publishableKey, {
+  auth: {
+    flowType: 'pkce',
+    detectSessionInUrl: false,
+    persistSession: true,
+    autoRefreshToken: true,
+    storageKey: supabaseConfig.storageKey,
+  },
+});
+
+const recoveryStorageKey = `${supabaseConfig.storageKey}-recovery`;
+
+export function safeReturnPath(value: unknown, fallback = '/'): string {
+  if (typeof value !== 'string' || !value.startsWith('/') || value.startsWith('//') || /[\\\u0000-\u001f]/.test(value)) return fallback;
+  try {
+    const decoded = decodeURIComponent(value);
+    if (decoded.startsWith('//') || /[\\\u0000-\u001f]/.test(decoded)) return fallback;
+  } catch { return fallback; }
+  return value;
+}
+
+export function authRedirectUrl(kind: 'callback' | 'recovery' | 'invite'): string {
+  // Keep nested exported-app paths, but never forward Bump preview access tokens.
+  const url = new URL(window.location.pathname, window.location.origin);
+  url.searchParams.set('bump_auth', kind);
+  return url.toString();
+}
+
+export function setRecoveryMode(active: boolean): void {
+  try {
+    if (active) window.sessionStorage.setItem(recoveryStorageKey, '1');
+    else window.sessionStorage.removeItem(recoveryStorageKey);
+  } catch { /* Storage can be unavailable in a private browsing context. */ }
+}
+
+function storedRecoveryMode(): boolean {
+  try { return window.sessionStorage.getItem(recoveryStorageKey) === '1'; }
+  catch { return false; }
+}
+
+export interface AuthInitialization {
+  session: Session | null;
+  recovering: boolean;
+  error: string | null;
+}
+
+let initialization: Promise<AuthInitialization> | undefined;
+
+/** Runs once before HashRouter mounts, including React StrictMode remounts. */
+export function initializeAuth(): Promise<AuthInitialization> {
+  initialization ??= initializeAuthOnce();
+  return initialization;
+}
+
+async function initializeAuthOnce(): Promise<AuthInitialization> {
+  const url = new URL(window.location.href);
+  const code = url.searchParams.get('code');
+  const callbackKind = url.searchParams.get('bump_auth');
+  const fragment = new URLSearchParams(url.hash.slice(1));
+  const queryTokens = url.searchParams.has('access_token') || url.searchParams.has('refresh_token');
+  const implicitCallback = fragment.has('access_token') || fragment.has('refresh_token') || queryTokens;
+  const inviteAccessToken = fragment.get('access_token');
+  const inviteRefreshToken = fragment.get('refresh_token');
+  const invited = callbackKind === 'invite' && url.searchParams.getAll('bump_auth').length === 1 &&
+    !url.searchParams.has('code') && !queryTokens && fragment.getAll('type').length === 1 && fragment.get('type') === 'invite' &&
+    fragment.getAll('access_token').length === 1 && fragment.getAll('refresh_token').length === 1 &&
+    typeof inviteAccessToken === 'string' && /^[A-Za-z0-9._~-]{1,16384}$/.test(inviteAccessToken) &&
+    typeof inviteRefreshToken === 'string' && /^[A-Za-z0-9._~-]{1,4096}$/.test(inviteRefreshToken);
+  const providerError = url.searchParams.get('error_description') || url.searchParams.get('error') || fragment.get('error_description') || fragment.get('error');
+  const hasCallback = Boolean(code || callbackKind || providerError || implicitCallback);
+
+  // Clear credentials/errors before rendering the preview bridge or any page.
+  if (hasCallback) {
+    for (const key of ['code', 'bump_auth', 'error', 'error_code', 'error_description', 'type', 'access_token', 'refresh_token', 'expires_in', 'expires_at', 'token_type']) url.searchParams.delete(key);
+    if (implicitCallback || providerError || code || callbackKind === 'invite') url.hash = '/auth';
+    window.history.replaceState(window.history.state, '', url.toString());
+  }
+
+  try {
+    if (providerError) throw new Error('This email link has expired or could not be verified. Request a new link and open it in the browser where you started.');
+    if (invited) {
+      // Admin invitations have no browser PKCE verifier. Accept only this exact
+      // callback and ask Supabase to validate the access token before storing it.
+      try {
+        const verified = await supabase.auth.getUser(inviteAccessToken);
+        if (verified.error || !verified.data.user?.id) throw new Error('Invalid invitation');
+        const { data, error } = await supabase.auth.setSession({ access_token: inviteAccessToken, refresh_token: inviteRefreshToken });
+        if (error || !data.session || data.session.user.id !== verified.data.user.id) {
+          if (data.session) await supabase.auth.signOut({ scope: 'local' });
+          throw new Error('Invalid invitation session');
+        }
+        setRecoveryMode(true);
+        return { session: data.session, recovering: true, error: null };
+      } catch {
+        throw new Error('This invitation has expired or could not be verified. Ask the app owner for a new invitation.');
+      }
+    }
+    if (callbackKind === 'invite') throw new Error('This invitation is invalid or incomplete. Ask the app owner for a new invitation.');
+    if (implicitCallback) throw new Error('This link uses an unsupported sign-in flow. Request a new email from this app and open it in the same browser.');
+    if (code) {
+      const { data, error } = await supabase.auth.exchangeCodeForSession(code);
+      if (error) throw new Error('This sign-in link could not be verified. Open it in the browser where you requested it, or request a new link. If your email contains a verification code, you can enter that code instead.');
+      const recovering = callbackKind === 'recovery';
+      setRecoveryMode(recovering);
+      return { session: data.session, recovering, error: null };
+    }
+    const { data, error } = await supabase.auth.getSession();
+    if (error) throw error;
+    const recovering = Boolean(data.session && storedRecoveryMode());
+    if (!data.session) setRecoveryMode(false);
+    return { session: data.session, recovering, error: null };
+  } catch (error) {
+    return { session: null, recovering: false, error: error instanceof Error ? error.message : 'Unable to restore your session. Please sign in again.' };
+  }
+}

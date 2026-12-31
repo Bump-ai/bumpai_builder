@@ -1,0 +1,53 @@
+.shareCard {
+  background: linear-gradient(105deg, hsl(var(--surface-2)) 42%, hsl(var(--brand-soft) / 0.64));
+}
+
+/* Two paper passes sharing a perforated edge and a Bump imprint. */
+.passes {
+  position: relative;
+  display: inline-block;
+  flex: none;
+  width: 4.1em;
+  height: 2.65em;
+  font-size: 13px;
+}
+
+.large {
+  font-size: clamp(17px, 3.8vw, 23px);
+}
+
+.passes::before,
+.front {
+  position: absolute;
+  width: 3.15em;
+  height: 1.85em;
+  border-radius: 0.25em;
+}
+
+.passes::before {
+  content: "";
+  top: 0.18em;
+  right: 0.1em;
+  transform: rotate(13deg);
+  background: linear-gradient(110deg, #b9d7cd, #82aca1);
+}
+
+.front {
+  bottom: 0.15em;
+  left: 0.15em;
+  display: flex;
+  align-items: center;
+  padding-left: 0.4em;
+  transform: rotate(-12deg);
+  background: linear-gradient(115deg, #f2e9ff, #c4aced);
+  box-shadow: 0 0.12em 0.24em #28213f35;
+  mask: radial-gradient(circle at 72% 0, transparent 0.12em, black 0.15em) top / 100% 51% no-repeat,
+    radial-gradient(circle at 72% 100%, transparent 0.12em, black 0.15em) bottom / 100% 51% no-repeat;
+}
+
+.front::after {
+  content: "";
+  position: absolute;
+  inset: 0.22em auto 0.22em 72%;
+  border-left: 1px dashed #745b98;
+}

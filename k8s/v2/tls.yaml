@@ -1,0 +1,81 @@
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: letsencrypt-dns
+spec:
+  acme:
+    email: "{{ACME_EMAIL}}"
+    server: https://acme-v02.api.letsencrypt.org/directory
+    privateKeySecretRef:
+      name: letsencrypt-dns-account
+    solvers:
+      - dns01:
+          cloudflare:
+            apiTokenSecretRef:
+              name: cloudflare-dns-token
+              key: api-token
+---
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: knative-bootstrap-selfsigned
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: knative-selfsigned-ca
+  namespace: cert-manager
+spec:
+  secretName: knative-selfsigned-ca
+  commonName: knative.dev
+  isCA: true
+  usages: [server auth, cert sign]
+  issuerRef:
+    kind: ClusterIssuer
+    name: knative-bootstrap-selfsigned
+---
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: knative-selfsigned-issuer
+spec:
+  ca:
+    secretName: knative-selfsigned-ca
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: config-certmanager
+  namespace: knative-serving
+  labels:
+    networking.knative.dev/certificate-provider: cert-manager
+data:
+  issuerRef: |
+    kind: ClusterIssuer
+    name: letsencrypt-dns
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: config-domain
+  namespace: knative-serving
+data:
+  "{{DEV_SERVER_DOMAIN}}": ""
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: config-network
+  namespace: knative-serving
+data:
+  ingress-class: kourier.ingress.networking.knative.dev
+  # Application runner URLs are <service>.<environment-domain>.
+  # Runner service names are globally unique, so the namespace is unnecessary.
+  domain-template: "{{.Name}}.{{.Domain}}"
+  external-domain-tls: Enabled
+  http-protocol: Redirected
+  namespace-wildcard-cert-selector: |-
+    matchLabels:
+      builder.example.org/knative-wildcard: "true"

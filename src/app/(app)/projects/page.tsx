@@ -1,0 +1,13 @@
+import type { Metadata } from "next";
+import { Suspense } from "react";
+import { ProjectsPageClient } from "@/components/projects/projects-page-client";
+
+export const metadata: Metadata = { title: "Projects" };
+
+export default function ProjectsPage() {
+  return (
+    <Suspense>
+      <ProjectsPageClient />
+    </Suspense>
+  );
+}

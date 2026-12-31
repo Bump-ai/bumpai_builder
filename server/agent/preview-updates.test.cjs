@@ -1,0 +1,35 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { createPreviewUpdates, MAX_HOLD_MS } = require('./preview-updates');
+
+test('preview batches survive retry, overlap, manual flush and missing cleanup with a fixed deadline', t => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bump-preview-'));
+    t.after(() => fs.rmSync(dir, { force: true, recursive: true }));
+    const file = path.join(dir, 'control.json');
+    let now = 1000000;
+    const updates = createPreviewUpdates(file, () => now);
+    const read = () => JSON.parse(fs.readFileSync(file));
+    updates.begin('one');
+    const first = read();
+    now += 5000;
+    updates.begin('one');
+    assert.equal(read().holds[0].expiresAt, first.holds[0].expiresAt);
+    updates.begin('two');
+    updates.end('one');
+    assert.equal(read().flush, first.flush, 'one batch must not release another batch');
+    assert.equal(read().holds.length, 1);
+    updates.flush();
+    assert.notEqual(read().flush, first.flush, 'a manual Save can explicitly reveal its change');
+    assert.equal(read().holds.length, 1);
+    now += MAX_HOLD_MS;
+    updates.flush();
+    assert.deepEqual(read().holds, [], 'crashed callers cannot hold the preview forever');
+    updates.begin('three');
+    updates.reset();
+    assert.deepEqual(read().holds, []);
+    assert.throws(() => updates.begin('../bad'));
+});

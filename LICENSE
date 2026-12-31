@@ -1,0 +1,43 @@
+Bump AI Community License 1.0
+
+Copyright 2026 Bump AI contributors. All rights reserved except as granted below.
+
+1. Scope
+
+“Software” means the Bump AI Builder code and documentation distributed under this license, including modified versions. “You” means the individual or organization using the Software, together with entities it controls, is controlled by, or is under common control with. “Licensor” means the holders of copyright in the Software, each as to their own contributions.
+
+2. Community grant
+
+Subject to these terms, the Licensor grants you a worldwide, royalty free, nonexclusive license to inspect, copy, run, modify and distribute the Software in source or compiled form for the permitted uses below. Anyone may inspect the source and make private evaluation copies solely to assess the Software or propose contributions. This evaluation permission does not include production or client use.
+
+An individual or a small team may use the Software to build, maintain and operate its own applications, including earning money from those applications. A small team has no more than five people across the organization, counting founders, employees and contractors working in the business. Separate accounts, teams or installations do not increase this limit. If you exceed it, obtain a commercial license before continuing operational use.
+
+3. Uses requiring separate permission
+
+You must first obtain a written commercial agreement from the applicable rights holder or its authorized representative to use the Software:
+
+(a) to develop, deliver or maintain applications for third party clients as an agency, contractor, consultancy or other service provider, including an individual doing paid client work;
+
+(b) for operational use by an organization above the small team limit; or
+
+(c) to give third parties access to the Software or a modified version as an application builder, hosted development platform, embedded builder, service, API or similar product, whether offered for free or for payment, under any brand.
+
+Section 3(c) applies regardless of team size. A commercial agreement for internal or agency use alone does not authorize operating a builder service. Public distribution of source or binaries under section 4 does not by itself constitute operating a service. A price listing or payment alone grants no additional rights.
+
+4. Distribution and attribution
+
+Keep this license, the copyright and attribution notices in NOTICE, and existing third party notices with every copy or substantial portion of the Software. Distribute the Software and modifications to it under these terms unless a separate agreement permits otherwise. Clearly identify modifications and their date. Do not remove or misrepresent the distribution identifiers described in NOTICE. You may move those identifiers when adapting the architecture if equivalent attribution remains available in the distributed source and publicly inspectable on the deployed builder. Separate written terms may allow different attribution for a licensed white label service.
+
+5. Applications and separate materials
+
+This license claims no rights in your inputs or generated applications merely because you used the Software. If an application incorporates portions of the builder itself, those portions remain covered. Third party materials retain their own licenses. You are responsible for rights in content and dependencies you use. No license to use Bump AI trademarks to imply sponsorship, endorsement or an official service is granted. The private admin panel and default starter packages are excluded.
+
+6. Termination
+
+Rights under this license terminate automatically upon breach. If you stop the violation and cure it within 30 days after first receiving written notice, the rights are reinstated once for that breach. Other uses require written permission. Termination does not affect compliant recipients' independent rights or obligations already incurred.
+
+7. Disclaimer
+
+To the extent permitted by applicable law, the Software is provided “as is”, without warranties, including merchantability, fitness for a particular purpose or noninfringement. To that extent the Licensor is not liable for claims, losses or damages arising from the Software or its use. Mandatory rights under applicable law are preserved.
+
+Commercial licensing and permissions: Danish Bangash, danishbangash@gmail.com

@@ -1,0 +1,209 @@
+// Bump-managed app authentication. Keep this maintained runtime unchanged.
+import { authConfig } from './config';
+export type AppUser = { id: string; email: string; name: string; methods: string[]; isAnonymous?: boolean; verified?: boolean };
+export type AuthState = { user: AppUser | null; methods: string[]; signupEnabled: boolean; allowAnonymous: boolean; passwordMinLength: number; error: string | null; emailCodeRequired: boolean; emailAction: 'verify' | 'reset' | 'invite' | 'email_change_old' | 'email_change_new' | 'verify_current' | null };
+const storageKey = `bump-app-session-${authConfig.projectId}`;
+const flowKey = `bump-app-flow-${authConfig.projectId}`;
+let emailToken: string | null = null;
+let initialization: Promise<AuthState> | undefined;
+const endpoint = `${authConfig.origin}/api/app-auth/${authConfig.projectId}/account`;
+const random = () => btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const callback = (kind: string) => `${location.origin}/?bump_auth=${kind}`;
+async function preparePreviewAuthentication() {
+  const page = new URL(location.href);
+  if (!page.hostname.startsWith(`proj-${authConfig.projectId}.`) || page.searchParams.has('bump_auth')) return;
+  const previewToken = page.searchParams.get('token');
+  if (!previewToken) return;
+  // The preview gateway requires an explicit, project-scoped auth-test marker
+  // before it will accept a top-level OAuth or email callback without the JWT.
+  const bootstrap = new URL('/', page.origin);
+  bootstrap.searchParams.set('token', previewToken);
+  bootstrap.searchParams.set('bump_auth_test', '1');
+  const response = await fetch(bootstrap, { method: 'GET', credentials: 'same-origin', cache: 'no-store', redirect: 'error' });
+  if (!response.ok) throw new Error('Preview access expired. Reopen the app from the builder.');
+  page.searchParams.delete('token');
+  page.searchParams.delete('bump_auth_test');
+  history.replaceState(history.state, '', page);
+}
+function storedToken() { try { return localStorage.getItem(storageKey); } catch { return null; } }
+export class AuthTransportError extends Error {
+  code = 'APP_AUTH_NETWORK_ERROR';
+  public outcomeUncertain: boolean;
+  constructor(message: string, outcomeUncertain = false) { super(message); this.outcomeUncertain=outcomeUncertain; this.name='AuthTransportError'; }
+}
+async function authResponse(url: string | URL, options: RequestInit, signal?: AbortSignal, timeoutMs=15000) {
+  if(signal?.aborted)throw signal.reason??new DOMException('Request cancelled.','AbortError');
+  const controller=new AbortController();
+  const cancel=()=>controller.abort(signal?.reason??new DOMException('Request cancelled.','AbortError'));
+  signal?.addEventListener('abort',cancel,{once:true});
+  let rejectAbort:(reason:unknown)=>void=()=>{};
+  const aborted=new Promise<never>((_resolve,reject)=>{rejectAbort=reject;});
+  const onAbort=()=>rejectAbort(controller.signal.reason);
+  controller.signal.addEventListener('abort',onAbort,{once:true});
+  const timer=setTimeout(()=>controller.abort(new DOMException('Authentication request timed out.','TimeoutError')),timeoutMs);
+  try{return await Promise.race([(async()=>{const response=await fetch(url,{...options,signal:controller.signal});return {response,result:await response.json()};})(),aborted]);}
+  finally{clearTimeout(timer);signal?.removeEventListener('abort',cancel);controller.signal.removeEventListener('abort',onAbort);}
+}
+export async function request(action: string, fields: Record<string, unknown> = {}, requestOptions: {signal?:AbortSignal;timeoutMs?:number} = {}) {
+  const token = storedToken();
+  const options = { method: 'POST', credentials: 'omit' as const, headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) }, body: JSON.stringify({ action, ...fields }) };
+  // These two reads are safe to repeat after a temporary browser/network failure.
+  // Never retry writes or one-time OAuth token exchanges automatically.
+  const read=action==='config'||action==='session';
+  const timeoutMs=requestOptions.timeoutMs??(read?8000:15000);
+  if(!Number.isInteger(timeoutMs)||timeoutMs<1||timeoutMs>30000)throw new Error('timeoutMs must be 1–30000.');
+  const delays = read ? [0, 250] : [0];
+  let response: Response | undefined;
+  let result: any;
+  for (const delay of delays) {
+    if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+    try { ({response,result}=await authResponse(endpoint,options,requestOptions.signal,timeoutMs)); break; }
+    catch(error) {
+      if(requestOptions.signal?.aborted&&read)throw requestOptions.signal.reason??error;
+      if (delay === delays.at(-1) || requestOptions.signal?.aborted) throw new AuthTransportError(read?'Could not reach Bump AI. Check your connection and reload.':'The account response was lost or cancelled. It may have completed; check your account before retrying.',!read);
+    }
+  }
+  if (!response) throw new Error('Could not reach Bump AI. Check your connection and reload.');
+  if (!response.ok) { if (response.status === 401 && storedToken() === token) { localStorage.removeItem(storageKey); initialization = undefined; } throw new Error(result.error || 'The account request failed.'); }
+  if (typeof result.token === 'string' && action !== 'logout') { localStorage.setItem(storageKey, result.token); initialization = undefined; }
+  return result;
+}
+export async function signIn(email: string, password: string): Promise<AppUser> { return (await request('login', { email, password })).user; }
+export async function signInAnonymously(): Promise<AppUser> { return (await request('anonymous')).user; }
+export async function signUp(email: string, password: string, name: string) { return request('signup', { email, password, name, callback: callback('verify') }); }
+export async function forgotPassword(email: string) { return request('forgot', { email, callback: callback('reset') }); }
+export async function changePassword(currentPassword: string, password: string): Promise<AppUser> { return (await request('change_password', { currentPassword, password })).user; }
+export async function changeEmail(email: string, currentPassword: string) { return request('change_email', {email, currentPassword, callback: callback('email_change_new')}); }
+export async function verifyCurrentEmail() { return request('verify_current_email', {callback: callback('verify_current')}); }
+export async function confirmCurrentEmail(code?: string) { const result = await request('verify_current', {token: emailToken, ...(code ? {code} : {})}); emailToken = null; localStorage.removeItem(storageKey); return result; }
+export async function confirmEmailChange(action: 'email_change_old' | 'email_change_new', code?: string) { const result = await request(action, {token: emailToken, ...(code ? {code} : {})}); emailToken = null; if (result.completed) localStorage.removeItem(storageKey); return result; }
+export async function finishPassword(action: 'verify' | 'reset' | 'invite', password: string, code?: string): Promise<AppUser> {
+  const result = await request(action, { token: emailToken, ...(action === 'verify' ? {} : {password}), ...(code ? {code} : {}) }); emailToken = null; return result.user;
+}
+export async function signOut(): Promise<{ serverRevoked: boolean; warning: string | null }> {
+  // Capture the old session for one revocation attempt before clearing it locally.
+  const revocation = request('logout');
+  localStorage.removeItem(storageKey);
+  sessionStorage.removeItem(flowKey);
+  emailToken = null;
+  initialization = undefined;
+  try { await revocation; return { serverRevoked: true, warning: null }; }
+  catch { return { serverRevoked: false, warning: 'Signed out in this browser. Server session revocation could not be confirmed because the account request failed.' }; }
+}
+type SocialMethod = 'google' | 'bump' | 'apple' | 'microsoft';
+async function exchangeCode(method: SocialMethod, code: string, verifier: string, link?: { ticket: string; token: string }) {
+  const exchange = new URL('/api/app-auth/token', authConfig.origin);
+  exchange.search = new URLSearchParams({ projectId: authConfig.projectId, redirect_uri: callback(method) }).toString();
+  const {response, result} = await authResponse(exchange, { method: 'POST', credentials: 'omit', headers: { 'Content-Type': 'application/json', ...(link ? { Authorization: `Bearer ${link.token}` } : {}) },
+    body: JSON.stringify({ code, code_verifier: verifier, ...(link ? { linkTicket: link.ticket } : {}) }) });
+  if (!response.ok || typeof result.token !== 'string') throw new Error(result.error || 'Sign-in failed.');
+  return result;
+}
+function popupCode(popup: Window, url: URL, method: SocialMethod, state: string): Promise<string> {
+  const issuer = new URL(authConfig.origin);
+  // Local Google OAuth returns on localhost at Main's port.
+  if (method === 'google' && issuer.protocol === 'http:' && issuer.hostname.endsWith('.bump.localhost')) issuer.hostname = 'localhost';
+  return new Promise((resolve, reject) => {
+    const deadline = Date.now() + 600000;
+    const cleanup = () => {
+      window.removeEventListener('message', receive);
+      clearInterval(timer);
+    };
+    const receive = (event: MessageEvent) => {
+      const data = event.data;
+      if (event.source !== popup || event.origin !== issuer.origin || data?.type !== 'bump:app-auth-result' || data.state !== state || data.method !== method) return;
+      cleanup();
+      if (data.error) reject(new Error('Sign-in was cancelled.'));
+      else if (typeof data.code === 'string' && /^[A-Za-z0-9_-]{43}$/.test(data.code)) resolve(data.code);
+      else reject(new Error('Incomplete sign-in response.'));
+    };
+    const timer = setInterval(() => {
+      if (popup.closed || Date.now() >= deadline) {
+        cleanup();
+        reject(new Error('The sign-in window closed or expired. Try again, or use Open current preview route in new tab.'));
+      }
+    }, 500);
+    window.addEventListener('message', receive);
+    try { popup.location.replace(url.href); } catch (error) { cleanup(); reject(error); }
+  });
+}
+export async function signInWith(method: SocialMethod) {
+  return startProviderFlow(method, false);
+}
+export async function linkSignInMethod(method: 'google' | 'bump') {
+  return startProviderFlow(method, true);
+}
+async function startProviderFlow(method: SocialMethod, linking: boolean) {
+  const verifier = random(), state = random();
+  const embedded = window.top !== window.self;
+  if (embedded && linking) throw new Error('Open this app in its own tab to link a sign-in method.');
+  const popup = embedded ? window.open('about:blank', '_blank', 'popup,width=520,height=700') : null;
+  if (embedded && !popup) throw new Error('Allow pop-ups to sign in from the preview, or use Open current preview route in new tab.');
+  try {
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
+    const challenge = btoa(String.fromCharCode(...new Uint8Array(digest))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    const url = new URL(`/api/app-auth/${method === 'bump' ? 'authorize' : method}`, authConfig.origin);
+    url.search = new URLSearchParams({ projectId: authConfig.projectId, redirect_uri: callback(method), state, code_challenge: challenge, code_challenge_method: 'S256' }).toString();
+    if (popup) {
+      url.searchParams.set('response_mode', 'popup');
+      const code = await popupCode(popup, url, method, state);
+      popup.close();
+      const grant = await exchangeCode(method, code, verifier);
+      localStorage.setItem(storageKey, grant.token);
+      location.reload();
+    } else {
+      const link = linking ? await request('begin_provider_link', { method, callback: callback(method), challenge }) : null;
+      if (linking && !link?.linkTicket) throw new Error('The account link could not be started.');
+      sessionStorage.setItem(flowKey, JSON.stringify({ method, verifier, state, createdAt: Date.now(),
+        ...(linking ? { linking: true, linkTicket: link.linkTicket, returnHash: location.hash } : {}) }));
+      location.assign(url);
+    }
+  } finally { if (popup && !popup.closed) popup.close(); }
+}
+export function initializeAuth() { initialization ??= initialize(); return initialization; }
+async function initialize(): Promise<AuthState> {
+  const result: AuthState = { user: null, methods: [], signupEnabled: false, allowAnonymous: false, passwordMinLength: 12, error: null, emailCodeRequired: false, emailAction: null };
+  const url = new URL(location.href), kind = url.searchParams.get('bump_auth');
+  const code = url.searchParams.get('code'), state = url.searchParams.get('state'), token = url.searchParams.get('token'), denied = url.searchParams.has('error');
+  const codeRequired = url.searchParams.get('code_mode') === '1';
+  const validQuery = ['code', 'state', 'token', 'bump_auth', 'error', 'code_mode'].every(key => url.searchParams.getAll(key).length <= 1);
+  let restoringLink = false;
+  if (kind) {
+    for (const key of ['bump_auth', 'code', 'state', 'token', 'error', 'error_description', 'code_mode']) url.searchParams.delete(key);
+    url.hash = '/auth'; history.replaceState(history.state, '', url);
+  }
+  try {
+    await preparePreviewAuthentication();
+    const config = await request('config'); result.methods = config.methods; result.signupEnabled = config.signupEnabled; result.allowAnonymous = Boolean(config.allowAnonymous); result.passwordMinLength = config.passwordPolicy?.passwordMinLength || 12;
+    if (kind && !validQuery) throw new Error('Invalid authentication callback.');
+    if (kind === 'bump' || kind === 'google' || kind === 'apple' || kind === 'microsoft') {
+      const stored = sessionStorage.getItem(flowKey); sessionStorage.removeItem(flowKey);
+      const pending = stored ? JSON.parse(stored) : null;
+      if (pending?.linking) {
+        restoringLink = true;
+        url.hash = typeof pending.returnHash === 'string' && /^#\/(?!\/)/.test(pending.returnHash) ? pending.returnHash : '/account';
+        history.replaceState(history.state, '', url);
+        // replaceState is silent. An already-mounted HashRouter must read the restored route.
+        window.dispatchEvent(new PopStateEvent('popstate', { state: history.state }));
+      }
+      if (!pending || pending.state !== state || pending.method !== kind || Date.now() - pending.createdAt > 600000) throw new Error('Sign-in expired. Start again.');
+      if (denied) throw new Error('Sign-in was cancelled.');
+      if (!code) throw new Error('Incomplete sign-in response.');
+      const currentToken = storedToken();
+      if (restoringLink && (!pending.linkTicket || !currentToken)) throw new Error('Sign in again to link this account.');
+      const grant = await exchangeCode(kind, code, pending.verifier, restoringLink ? { ticket: pending.linkTicket, token: currentToken! } : undefined);
+      if (restoringLink && storedToken() !== currentToken) throw new Error('Your session changed. Review your sign-in methods.');
+      localStorage.setItem(storageKey, grant.token); result.user = grant.user;
+    } else if (kind === 'verify' && !codeRequired) result.user = (await request('verify', { token })).user;
+    else if (kind === 'verify' || kind === 'reset' || kind === 'invite') { if (!token) throw new Error('Invalid email link.'); emailToken = token; result.emailAction = kind; result.emailCodeRequired = codeRequired; }
+    else if (kind === 'email_change_old' || kind === 'email_change_new') { if (!token) throw new Error('Invalid email link.'); emailToken = token; result.emailAction = kind; result.emailCodeRequired = codeRequired; }
+    else if (kind === 'verify_current') { if (!token) throw new Error('Invalid email link.'); emailToken = token; result.emailAction = kind; result.emailCodeRequired = codeRequired; }
+    else if (storedToken()) result.user = (await request('session')).user;
+  } catch (error) {
+    result.error = error instanceof Error ? error.message : 'Authentication could not be loaded.';
+    if (restoringLink && storedToken()) {
+      try { result.user = (await request('session')).user; } catch { /* The existing session may have expired. */ }
+    }
+  }
+  return result;
+}

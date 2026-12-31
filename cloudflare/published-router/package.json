@@ -1,0 +1,16 @@
+{
+  "name": "bumpai-published-router",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "deploy:dev": "wrangler deploy --env dev",
+    "deploy:prod": "wrangler deploy --env prod"
+  },
+  "devDependencies": {
+    "wrangler": "4.158.0"
+  },
+  "engines": {
+    "node": "^22.13.0 || >=24.3.0"
+  }
+}

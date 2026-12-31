@@ -1,0 +1,12 @@
+**
+!Dockerfile.website-import
+!package.json
+!package-lock.json
+!server/services/RemoteImageImportService.ts
+!server/services/websiteReference.ts
+!server/services/website-import/crawler.ts
+!server/services/website-import/policy.ts
+!server/services/website-import/context.ts
+!server/services/website-import/source-screenshots.ts
+!src/lib/builder/website-import.ts
+!server/website-import-worker.ts

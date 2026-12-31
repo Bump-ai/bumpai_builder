@@ -1,0 +1,11 @@
+{{- $uri := index . "__SOURCE_KEY__" -}}
+{{- $parts := regexSplit "[?]" $uri 2 -}}
+{{- $options := list -}}
+{{- if eq (len $parts) 2 -}}
+  {{- range splitList "&" (index $parts 1) -}}
+    {{- if and . (not (regexMatch "(?i)^(maxPoolSize|minPoolSize|maxIdleTimeMS)=" .)) -}}
+      {{- $options = append $options . -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+{{- index $parts 0 }}?{{ join "&" (concat $options (list "maxPoolSize=__CAP__" "minPoolSize=0" "maxIdleTimeMS=60000")) }}

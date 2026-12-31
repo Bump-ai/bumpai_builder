@@ -1,0 +1,25 @@
+// Bump-managed app authentication. Customize presentation; retain real account actions.
+import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
+import { Navigate, Outlet, useLocation } from 'react-router-dom';
+import * as client from './client';
+type Value = client.AuthState & { loading: boolean; setUser: (user: client.AppUser | null) => void; signOut: () => Promise<void> };
+const Context = createContext<Value | null>(null);
+export function AuthProvider({ children }: { children: ReactNode }) {
+  const [state, setState] = useState<client.AuthState>({ user: null, methods: [], signupEnabled: false, allowAnonymous: false, passwordMinLength: 12, error: null, emailCodeRequired: false, emailAction: null });
+  const [loading, setLoading] = useState(true);
+  useEffect(() => { let active = true; void client.initializeAuth().then(next => { if (active) { setState(next); setLoading(false); } }); return () => { active = false; }; }, []);
+  const setUser = (user: client.AppUser | null) => setState(current => ({ ...current, user, emailAction: null, emailCodeRequired: false, error: null }));
+  return <Context.Provider value={{ ...state, loading, setUser, signOut: async () => {
+    const revocation = client.signOut();
+    setUser(null);
+    const result = await revocation;
+    if (result.warning) setState(current => current.user ? current : { ...current, error: result.warning });
+  } }}>{loading ? <div role="status">Restoring your session…</div> : children}</Context.Provider>;
+}
+export function useAuth() { const value = useContext(Context); if (!value) throw new Error('Wrap the app in AuthProvider.'); return value; }
+export function ProtectedRoute({ children, allowGuests = false }: { children?: ReactNode; allowGuests?: boolean }) {
+  const auth = useAuth(), location = useLocation();
+  if (auth.loading) return <div role="status">Loading…</div>;
+  if (!auth.user || (auth.user.isAnonymous && !allowGuests) || auth.emailAction) return <Navigate to="/auth" state={{ returnTo: location.pathname }} replace />;
+  return children ?? <Outlet />;
+}

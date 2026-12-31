@@ -1,0 +1,8 @@
+ARG NODE_RUNTIME_IMAGE=docker.io/library/node:24.22.2-alpine@sha256:8a32c8cf649a49915a66e81e7a609223c708d0adabf288ee3f4077d765542f85
+FROM ${NODE_RUNTIME_IMAGE}
+ARG BUMP_SECURITY_REFRESH_EPOCH=clean
+RUN test -n "$BUMP_SECURITY_REFRESH_EPOCH" && apk upgrade --no-cache && rm -rf /usr/local/lib/node_modules/npm
+WORKDIR /runtime
+COPY server/functions/worker.mjs server/functions/cloud-bridge.mjs ./
+USER 1000:1000
+CMD ["node", "/runtime/cloud-bridge.mjs"]
